@@ -127,6 +127,29 @@ def send_phone_otp(
     }
 
 
+def peek_phone_otps(phone: str, phone_indicative: str | None = None) -> dict:
+    """Lit les OTP encore en attente, sans les consommer. Réservé au support."""
+    full_phone = build_full_phone(phone, phone_indicative)
+    if not full_phone or len(full_phone) < 8:
+        return {"success": False, "error": "invalid_phone", "details": "Numéro invalide"}
+
+    pending = []
+    for purpose in (PURPOSE_REGISTRATION, PURPOSE_USER_PHONE, PURPOSE_SMS_PHONE):
+        saved = cache.get(_otp_key(full_phone, purpose))
+        if saved is not None:
+            pending.append({"purpose": purpose, "otp": str(saved)})
+    return {"success": True, "phone": full_phone, "pending": pending}
+
+
+def clear_phone_otps(phone: str, phone_indicative: str | None = None) -> None:
+    """Efface les OTP du numéro une fois le compte vérifié."""
+    full_phone = build_full_phone(phone, phone_indicative)
+    if not full_phone:
+        return
+    for purpose in VALID_PURPOSES:
+        cache.delete(_otp_key(full_phone, purpose))
+
+
 def verify_phone_otp(
     phone: str,
     code: str,

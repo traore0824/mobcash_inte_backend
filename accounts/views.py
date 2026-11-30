@@ -54,7 +54,9 @@ from .phone_otp import (
     PURPOSE_SMS_PHONE,
     PURPOSE_USER_PHONE,
     build_full_phone,
+    clear_phone_otps,
     consume_phone_verification_token,
+    peek_phone_otps,
     send_phone_otp,
     verify_phone_otp,
 )
@@ -132,6 +134,7 @@ def registration(request):
         user.phone = build_full_phone(phone, phone_indicative) or user.phone
         user.sms_verified = True
         user.save(update_fields=["phone", "sms_verified"])
+    clear_phone_otps(user.phone or phone, phone_indicative)
     return Response(
         UserRegistrationSerializer(user).data, status=status.HTTP_201_CREATED
     )
@@ -207,6 +210,21 @@ def verify_phone_otp_view(request):
         )
     return Response(result, status=status.HTTP_200_OK)
 
+
+@api_view(["GET"])
+@permission_classes([permissions.IsAdminUser])
+def peek_phone_otp_view(request):
+    """
+    GET /auth/phone-otp/pending?phone=
+    Code SMS encore valable, pour le support. Disparaît dès que le numéro est vérifié.
+    """
+    result = peek_phone_otps(
+        phone=request.GET.get("phone") or "",
+        phone_indicative=request.GET.get("phone_indicative"),
+    )
+    if not result.get("success"):
+        return Response(result, status=status.HTTP_400_BAD_REQUEST)
+    return Response(result, status=status.HTTP_200_OK)
 
 
 @api_view(["POST"])
