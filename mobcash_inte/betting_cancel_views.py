@@ -2,8 +2,10 @@
 Annulation paris Connect → Mobcash → app Mobcash Cancel.
 
 POST  /api/v1/connect/betting-cancel/          (HMAC Connect)
+GET   /api/v1/device/mobcash-tel/config/       (Bearer JWT admin is_staff) : Code Mobcash activé ?
 POST  /api/v1/device/mobcash-tel/link/         (Bearer JWT admin is_staff) : vérifie le Code Mobcash
-GET   /api/v1/device/cancel-jobs/next/         (Bearer JWT admin is_staff + X-Mobcash-Code) : jobs de l'app du code
+GET   /api/v1/device/cancel-jobs/next/         (Bearer JWT admin is_staff [+ X-Mobcash-Code]) : prochain job
+      MOBCASH_TEL_ENABLED=true (.env) : code exigé, seuls les jobs de l'app du code ; sinon tout job.
 POST  /api/v1/device/cancel-jobs/<uuid>/result/ (Bearer JWT admin is_staff, ou device token)
 """
 
@@ -135,6 +137,11 @@ def authorize_device(request) -> tuple[bool, dict]:
     return False, {}
 
 
+def mobcash_tel_enabled() -> bool:
+    """Code Mobcash (un téléphone par app) : activé par MOBCASH_TEL_ENABLED=true dans .env."""
+    return (os.getenv("MOBCASH_TEL_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def mobcash_tel_from_request(request):
     """Téléphone désigné par l'en-tête X-Mobcash-Code (actif), sinon None."""
     code = (request.headers.get("X-Mobcash-Code") or "").strip().upper()
@@ -154,6 +161,19 @@ def _tel_payload(tel: MobcashTel) -> dict:
     return {"code": tel.code, "app": tel.app.name, "app_id": str(tel.app_id), "label": tel.label}
 
 
+class MobcashTelConfigView(APIView):
+    """L'app demande si le Code Mobcash est activé sur ce serveur."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request, *args, **kwargs):
+        ok, _ = authorize_device(request)
+        if not ok:
+            return Response({"error": "UNAUTHORIZED"}, status=status.HTTP_401_UNAUTHORIZED)
+        return Response({"enabled": mobcash_tel_enabled()})
+
+
 class MobcashTelLinkView(APIView):
     """L'app vérifie le Code Mobcash saisi après la connexion."""
 
@@ -164,6 +184,11 @@ class MobcashTelLinkView(APIView):
         ok, actor = authorize_device(request)
         if not ok:
             return Response({"error": "UNAUTHORIZED"}, status=status.HTTP_401_UNAUTHORIZED)
+        if not mobcash_tel_enabled():
+            return Response(
+                {"success": False, "error": "MOBCASH_CODE_OFF", "message": "Code Mobcash non activé sur ce serveur"},
+                status=status.HTTP_409_CONFLICT,
+            )
         data = request.data if isinstance(request.data, dict) else {}
         code = str(data.get("code") or "").strip().upper()
         tel = MobcashTel.objects.select_related("app").filter(code=code).first() if code else None
@@ -355,20 +380,23 @@ class DeviceCancelJobNextView(APIView):
         ok, actor = authorize_device(request)
         if not ok:
             return Response({"error": "UNAUTHORIZED"}, status=status.HTTP_401_UNAUTHORIZED)
-        tel = mobcash_tel_from_request(request)
-        if tel is None:
-            # Sans Code Mobcash valide, aucun job : il irait au mauvais téléphone.
-            return Response(
-                {"job": None, "error": "MOBCASH_CODE_REQUIRED", "message": "Saisissez un Code Mobcash valide"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        _touch_tel(tel, request)
-        actor = {**actor, "mobcash_code": tel.code, "app": tel.app.name}
+        tel = None
+        pending = BettingCancelJob.objects.filter(status="pending")
+        if mobcash_tel_enabled():
+            tel = mobcash_tel_from_request(request)
+            if tel is None:
+                # Sans Code Mobcash valide, aucun job : il irait au mauvais téléphone.
+                return Response(
+                    {"job": None, "error": "MOBCASH_CODE_REQUIRED", "message": "Saisissez un Code Mobcash valide"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            _touch_tel(tel, request)
+            actor = {**actor, "mobcash_code": tel.code, "app": tel.app.name}
+            pending = pending.filter(app_id=tel.app_id)
 
         with transaction.atomic():
             job = (
-                BettingCancelJob.objects.select_for_update(skip_locked=True)
-                .filter(status="pending", app_id=tel.app_id)
+                pending.select_for_update(skip_locked=True)
                 .order_by("created_at")
                 .first()
             )
@@ -384,8 +412,8 @@ class DeviceCancelJobNextView(APIView):
             "[BETTING_CANCEL] job pris | id=%s | ref=%s | app=%s | code=%s | par=%s",
             job.id,
             job.reference,
-            tel.app.name,
-            tel.code,
+            tel.app.name if tel else "-",
+            tel.code if tel else "-",
             actor.get("admin_email") or actor.get("admin_id"),
         )
 
@@ -448,3 +476,95 @@ class DeviceCancelJobResultView(APIView):
                 "request_id": str(job.id),
             }
         )
+
+
+# ---------------------------------------------------------------------------
+# Admin Mobcash (mobcash-master-admin) : téléphones Mobcash
+# ---------------------------------------------------------------------------
+
+from rest_framework import permissions as _permissions  # noqa: E402
+from accounts.models import AppName  # noqa: E402
+
+
+def _tel_admin_json(tel: MobcashTel) -> dict:
+    return {
+        "id": str(tel.id),
+        "code": tel.code,
+        "app": str(tel.app_id),
+        "app_name": tel.app.name,
+        "label": tel.label,
+        "is_active": tel.is_active,
+        "last_seen_at": tel.last_seen_at.isoformat() if tel.last_seen_at else None,
+        "app_version": tel.app_version,
+        "device_info": tel.device_info,
+        "created_at": tel.created_at.isoformat() if tel.created_at else None,
+    }
+
+
+def _feature_off():
+    return Response(
+        {"detail": "Code Mobcash non activé (MOBCASH_TEL_ENABLED)"}, status=status.HTTP_404_NOT_FOUND
+    )
+
+
+class MobcashTelAdminListView(APIView):
+    """GET : téléphones Mobcash ; POST {app, label} : nouveau téléphone (code généré)."""
+
+    permission_classes = [_permissions.IsAdminUser]
+
+    def get(self, request, *args, **kwargs):
+        if not mobcash_tel_enabled():
+            return _feature_off()
+        qs = MobcashTel.objects.select_related("app").order_by("app__name", "label", "created_at")
+        return Response([_tel_admin_json(t) for t in qs])
+
+    def post(self, request, *args, **kwargs):
+        if not mobcash_tel_enabled():
+            return _feature_off()
+        data = request.data if isinstance(request.data, dict) else {}
+        app = AppName.objects.filter(id=data.get("app")).first() if data.get("app") else None
+        if app is None:
+            return Response({"app": ["Choisissez une app"]}, status=status.HTTP_400_BAD_REQUEST)
+        tel = MobcashTel.objects.create(
+            app=app, label=str(data.get("label") or "").strip()[:100], is_active=bool(data.get("is_active", True))
+        )
+        logger.info("[BETTING_CANCEL] téléphone créé | code=%s | app=%s | par=%s", tel.code, app.name, request.user)
+        return Response(_tel_admin_json(tel), status=status.HTTP_201_CREATED)
+
+
+class MobcashTelAdminDetailView(APIView):
+    """PATCH {app?, label?, is_active?} ; DELETE."""
+
+    permission_classes = [_permissions.IsAdminUser]
+
+    def _get(self, pk):
+        return MobcashTel.objects.select_related("app").filter(id=pk).first()
+
+    def patch(self, request, pk, *args, **kwargs):
+        if not mobcash_tel_enabled():
+            return _feature_off()
+        tel = self._get(pk)
+        if tel is None:
+            return Response({"detail": "Introuvable"}, status=status.HTTP_404_NOT_FOUND)
+        data = request.data if isinstance(request.data, dict) else {}
+        if "app" in data:
+            app = AppName.objects.filter(id=data.get("app")).first()
+            if app is None:
+                return Response({"app": ["App inconnue"]}, status=status.HTTP_400_BAD_REQUEST)
+            tel.app = app
+        if "label" in data:
+            tel.label = str(data.get("label") or "").strip()[:100]
+        if "is_active" in data:
+            tel.is_active = bool(data.get("is_active"))
+        tel.save()
+        return Response(_tel_admin_json(tel))
+
+    def delete(self, request, pk, *args, **kwargs):
+        if not mobcash_tel_enabled():
+            return _feature_off()
+        tel = self._get(pk)
+        if tel is None:
+            return Response({"detail": "Introuvable"}, status=status.HTTP_404_NOT_FOUND)
+        logger.info("[BETTING_CANCEL] téléphone supprimé | code=%s | par=%s", tel.code, request.user)
+        tel.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

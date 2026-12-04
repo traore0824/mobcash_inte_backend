@@ -16,6 +16,8 @@ from .betting_cancel_views import (
     ConnectBettingCancelView,
     DeviceCancelJobNextView,
     DeviceCancelJobResultView,
+    MobcashTelAdminDetailView,
+    MobcashTelAdminListView,
 )
 from rest_framework.routers import DefaultRouter
 from fcm_django.api.rest_framework import FCMDeviceAuthorizedViewSet
@@ -103,6 +105,8 @@ urlpatterns = [
     ),
     path("coupon", views.CreateCoupon.as_view()),
     path("coupon/<int:pk>", views.CouponDetailAPIView.as_view()),
+    path("mobcash-tels", MobcashTelAdminListView.as_view(), name="mobcash-tels"),
+    path("mobcash-tels/<uuid:pk>", MobcashTelAdminDetailView.as_view(), name="mobcash-tel-detail"),
     path(
         "cancellation-debt-blacklist",
         views.CancellationDebtBlacklistListView.as_view(),

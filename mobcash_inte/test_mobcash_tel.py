@@ -1,4 +1,5 @@
 """Code Mobcash : un job d'annulation ne va qu'aux téléphones de son app."""
+import os
 from unittest import mock
 
 from django.test import TestCase
@@ -11,6 +12,7 @@ AUTH = "mobcash_inte.betting_cancel_views.authorize_device"
 ADMIN = (True, {"admin_id": "1", "admin_email": "admin@x"})
 
 
+@mock.patch.dict(os.environ, {"MOBCASH_TEL_ENABLED": "true"})
 class MobcashTelTests(TestCase):
     def setUp(self):
         self.winwin = AppName.objects.create(name="WinWin.bet")
@@ -89,3 +91,60 @@ class MobcashTelTests(TestCase):
             )
         self.assertEqual(r.status_code, 200)
         self.assertEqual(BettingCancelJob.objects.get(reference="BET-5").app, self.winwin)
+
+
+@mock.patch.dict(os.environ, {"MOBCASH_TEL_ENABLED": ""})
+class MobcashTelDisabledTests(TestCase):
+    """MOBCASH_TEL_ENABLED absent : comportement d'avant (tout téléphone prend tout job)."""
+
+    def setUp(self):
+        self.c = APIClient()
+
+    def test_any_phone_gets_any_job_without_code(self):
+        job = BettingCancelJob.objects.create(user_bet_id="1", reference="BET-OFF", platform="my Mobcash")
+        with mock.patch(AUTH, return_value=ADMIN):
+            r = self.c.get("/api/v1/device/cancel-jobs/next/")
+            cfg = self.c.get("/api/v1/device/mobcash-tel/config/")
+            link = self.c.post("/api/v1/device/mobcash-tel/link/", {"code": "ABCDEF"}, format="json")
+        self.assertEqual(r.json()["job"]["id"], str(job.id))
+        self.assertEqual(cfg.json(), {"enabled": False})
+        self.assertEqual(link.status_code, 409)
+
+    def test_admin_api_hidden(self):
+        from accounts.models import User
+
+        admin = User.objects.create(username="admin_t", email="a@x.io", is_staff=True, is_active=True)
+        self.c.force_authenticate(admin)
+        self.assertEqual(self.c.get("/mobcash/mobcash-tels").status_code, 404)
+
+
+@mock.patch.dict(os.environ, {"MOBCASH_TEL_ENABLED": "true"})
+class MobcashTelAdminApiTests(TestCase):
+    def setUp(self):
+        from accounts.models import User
+
+        self.app = AppName.objects.create(name="1xBet")
+        self.c = APIClient()
+        self.c.force_authenticate(User.objects.create(username="admin_t", email="a@x.io", is_staff=True, is_active=True))
+
+    def test_create_list_patch_delete(self):
+        r = self.c.post("/mobcash/mobcash-tels", {"app": str(self.app.id), "label": "Tel A"}, format="json")
+        self.assertEqual(r.status_code, 201)
+        tel = r.json()
+        self.assertEqual(len(tel["code"]), 6)
+        self.assertEqual(tel["app_name"], "1xBet")
+        self.assertEqual([t["code"] for t in self.c.get("/mobcash/mobcash-tels").json()], [tel["code"]])
+        r = self.c.patch(f"/mobcash/mobcash-tels/{tel['id']}", {"is_active": False}, format="json")
+        self.assertFalse(r.json()["is_active"])
+        self.assertEqual(self.c.delete(f"/mobcash/mobcash-tels/{tel['id']}").status_code, 204)
+        self.assertFalse(MobcashTel.objects.exists())
+
+    def test_create_requires_app(self):
+        self.assertEqual(self.c.post("/mobcash/mobcash-tels", {"label": "x"}, format="json").status_code, 400)
+
+    def test_non_staff_refused(self):
+        from accounts.models import User
+
+        c = APIClient()
+        c.force_authenticate(User.objects.create(username="user_t", email="u@x.io", is_staff=False, is_active=True))
+        self.assertEqual(c.get("/mobcash/mobcash-tels").status_code, 403)
