@@ -507,6 +507,15 @@ def _feature_off():
     )
 
 
+class MobcashTelAdminStatusView(APIView):
+    """Le site admin demande s'il doit afficher « Téléphones Mobcash » (MOBCASH_TEL_ENABLED du backend)."""
+
+    permission_classes = [_permissions.IsAdminUser]
+
+    def get(self, request, *args, **kwargs):
+        return Response({"enabled": mobcash_tel_enabled()})
+
+
 class MobcashTelAdminListView(APIView):
     """GET : téléphones Mobcash ; POST {app, label} : nouveau téléphone (code généré)."""
 

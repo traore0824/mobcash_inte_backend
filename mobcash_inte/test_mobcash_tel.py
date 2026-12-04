@@ -116,6 +116,7 @@ class MobcashTelDisabledTests(TestCase):
         admin = User.objects.create(username="admin_t", email="a@x.io", is_staff=True, is_active=True)
         self.c.force_authenticate(admin)
         self.assertEqual(self.c.get("/mobcash/mobcash-tels").status_code, 404)
+        self.assertEqual(self.c.get("/mobcash/mobcash-tels/status").json(), {"enabled": False})
 
 
 @mock.patch.dict(os.environ, {"MOBCASH_TEL_ENABLED": "true"})
@@ -138,6 +139,9 @@ class MobcashTelAdminApiTests(TestCase):
         self.assertFalse(r.json()["is_active"])
         self.assertEqual(self.c.delete(f"/mobcash/mobcash-tels/{tel['id']}").status_code, 204)
         self.assertFalse(MobcashTel.objects.exists())
+
+    def test_status_enabled(self):
+        self.assertEqual(self.c.get("/mobcash/mobcash-tels/status").json(), {"enabled": True})
 
     def test_create_requires_app(self):
         self.assertEqual(self.c.post("/mobcash/mobcash-tels", {"label": "x"}, format="json").status_code, 400)
