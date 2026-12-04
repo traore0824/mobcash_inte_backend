@@ -2,7 +2,8 @@
 Annulation paris Connect → Mobcash → app Mobcash Cancel.
 
 POST  /api/v1/connect/betting-cancel/          (HMAC Connect)
-GET   /api/v1/device/cancel-jobs/next/         (Bearer JWT admin is_staff, ou device token)
+POST  /api/v1/device/mobcash-tel/link/         (Bearer JWT admin is_staff) : vérifie le Code Mobcash
+GET   /api/v1/device/cancel-jobs/next/         (Bearer JWT admin is_staff + X-Mobcash-Code) : jobs de l'app du code
 POST  /api/v1/device/cancel-jobs/<uuid>/result/ (Bearer JWT admin is_staff, ou device token)
 """
 
@@ -26,7 +27,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken
 
-from mobcash_inte.models import BettingCancelJob
+from mobcash_inte.models import BettingCancelJob, MobcashTel, app_for_platform
 
 logger = logging.getLogger("mobcash_inte")
 
@@ -132,6 +133,56 @@ def authorize_device(request) -> tuple[bool, dict]:
     if verify_device_token(request):
         return True, {"admin_id": "", "admin_email": "device_token"}
     return False, {}
+
+
+def mobcash_tel_from_request(request):
+    """Téléphone désigné par l'en-tête X-Mobcash-Code (actif), sinon None."""
+    code = (request.headers.get("X-Mobcash-Code") or "").strip().upper()
+    if not code:
+        return None
+    return MobcashTel.objects.select_related("app").filter(code=code, is_active=True).first()
+
+
+def _touch_tel(tel: MobcashTel, request) -> None:
+    tel.last_seen_at = timezone.now()
+    tel.app_version = (request.headers.get("X-App-Version") or "")[:32]
+    tel.device_info = (request.headers.get("X-Device-Info") or "")[:128]
+    tel.save(update_fields=["last_seen_at", "app_version", "device_info"])
+
+
+def _tel_payload(tel: MobcashTel) -> dict:
+    return {"code": tel.code, "app": tel.app.name, "app_id": str(tel.app_id), "label": tel.label}
+
+
+class MobcashTelLinkView(APIView):
+    """L'app vérifie le Code Mobcash saisi après la connexion."""
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request, *args, **kwargs):
+        ok, actor = authorize_device(request)
+        if not ok:
+            return Response({"error": "UNAUTHORIZED"}, status=status.HTTP_401_UNAUTHORIZED)
+        data = request.data if isinstance(request.data, dict) else {}
+        code = str(data.get("code") or "").strip().upper()
+        tel = MobcashTel.objects.select_related("app").filter(code=code).first() if code else None
+        if tel is None:
+            return Response(
+                {"success": False, "error": "MOBCASH_CODE_INVALID", "message": "Code Mobcash inconnu"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if not tel.is_active:
+            return Response(
+                {"success": False, "error": "MOBCASH_CODE_DISABLED", "message": "Ce code Mobcash est désactivé"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        _touch_tel(tel, request)
+        logger.info(
+            "[BETTING_CANCEL] téléphone lié | code=%s | app=%s | par=%s",
+            tel.code, tel.app.name, actor.get("admin_email") or actor.get("admin_id"),
+        )
+        return Response({"success": True, "tel": _tel_payload(tel)})
 
 
 def _notify_connect(job: BettingCancelJob) -> None:
@@ -246,8 +297,16 @@ class ConnectBettingCancelView(APIView):
                 }
             )
 
+        platform = str(data.get("platform") or data.get("platform_name") or "").strip()
+        app = app_for_platform(platform)
+        if app is None:
+            logger.warning(
+                "[BETTING_CANCEL] plateforme %r ne correspond à aucune app : job en attente d'un téléphone", platform
+            )
+
         job = BettingCancelJob.objects.create(
             user_bet_id=user_bet_id,
+            app=app,
             reference=reference,
             connect_transaction_uid=str(
                 data.get("connect_transaction_uid")
@@ -255,7 +314,7 @@ class ConnectBettingCancelView(APIView):
                 or data.get("transaction_uid")
                 or ""
             ).strip(),
-            platform=str(data.get("platform") or data.get("platform_name") or "").strip(),
+            platform=platform,
             amount=amount,
             transaction_type=str(data.get("transaction_type") or "DEPOSIT").upper(),
             reason=str(data.get("reason") or "").strip(),
@@ -265,10 +324,11 @@ class ConnectBettingCancelView(APIView):
         )
 
         logger.info(
-            "[BETTING_CANCEL] job créé | id=%s | ref=%s | user=%s",
+            "[BETTING_CANCEL] job créé | id=%s | ref=%s | user=%s | app=%s",
             job.id,
             job.reference,
             job.user_bet_id,
+            app.name if app else "-",
         )
 
         return Response(
@@ -286,7 +346,7 @@ class ConnectBettingCancelView(APIView):
 
 
 class DeviceCancelJobNextView(APIView):
-    """L'app récupère le prochain job pending."""
+    """L'app récupère le prochain job pending de l'app liée à son Code Mobcash."""
 
     authentication_classes = []
     permission_classes = []
@@ -295,11 +355,20 @@ class DeviceCancelJobNextView(APIView):
         ok, actor = authorize_device(request)
         if not ok:
             return Response({"error": "UNAUTHORIZED"}, status=status.HTTP_401_UNAUTHORIZED)
+        tel = mobcash_tel_from_request(request)
+        if tel is None:
+            # Sans Code Mobcash valide, aucun job : il irait au mauvais téléphone.
+            return Response(
+                {"job": None, "error": "MOBCASH_CODE_REQUIRED", "message": "Saisissez un Code Mobcash valide"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        _touch_tel(tel, request)
+        actor = {**actor, "mobcash_code": tel.code, "app": tel.app.name}
 
         with transaction.atomic():
             job = (
                 BettingCancelJob.objects.select_for_update(skip_locked=True)
-                .filter(status="pending")
+                .filter(status="pending", app_id=tel.app_id)
                 .order_by("created_at")
                 .first()
             )
@@ -307,13 +376,16 @@ class DeviceCancelJobNextView(APIView):
                 return Response({"job": None})
             job.status = "processing"
             job.claimed_at = timezone.now()
+            job.mobcash_tel = tel
             job.raw_result = {**(job.raw_result or {}), "claimed_by": actor}
-            job.save(update_fields=["status", "claimed_at", "raw_result", "updated_at"])
+            job.save(update_fields=["status", "claimed_at", "mobcash_tel", "raw_result", "updated_at"])
 
         logger.info(
-            "[BETTING_CANCEL] job pris | id=%s | ref=%s | par=%s",
+            "[BETTING_CANCEL] job pris | id=%s | ref=%s | app=%s | code=%s | par=%s",
             job.id,
             job.reference,
+            tel.app.name,
+            tel.code,
             actor.get("admin_email") or actor.get("admin_id"),
         )
 

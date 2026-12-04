@@ -1133,6 +1133,59 @@ BETTING_CANCEL_JOB_STATUS = [
 ]
 
 
+MOBCASH_TEL_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans 0/O ni 1/I
+
+
+def normalize_platform_name(value) -> str:
+    """« Winwin.bet » / « WinWin.bet » / « winwin bet » → « winwinbet »."""
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
+
+def generate_mobcash_tel_code() -> str:
+    import secrets
+
+    while True:
+        code = "".join(secrets.choice(MOBCASH_TEL_CODE_ALPHABET) for _ in range(6))
+        if not MobcashTel.objects.filter(code=code).exists():
+            return code
+
+
+class MobcashTel(models.Model):
+    """Téléphone Mobcash Cancel lié à une app : il ne prend que les annulations de cette app."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    code = models.CharField(
+        "Code Mobcash", max_length=6, unique=True, default=generate_mobcash_tel_code,
+        help_text="À saisir dans l'app Mobcash Cancel après la connexion.",
+    )
+    app = models.ForeignKey(AppName, on_delete=models.PROTECT, related_name="mobcash_tels")
+    label = models.CharField("Nom", max_length=100, blank=True, default="")
+    is_active = models.BooleanField("Actif", default=True)
+    last_seen_at = models.DateTimeField("Vu la dernière fois", null=True, blank=True)
+    app_version = models.CharField(max_length=32, blank=True, default="")
+    device_info = models.CharField(max_length=128, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Téléphone Mobcash"
+        verbose_name_plural = "Téléphones Mobcash"
+        ordering = ["app__name", "label"]
+
+    def __str__(self):
+        return f"{self.code} · {self.app.name}" + (f" · {self.label}" if self.label else "")
+
+
+def app_for_platform(platform):
+    """AppName dont le nom correspond à la plateforme envoyée par Connect (casse et ponctuation ignorées)."""
+    key = normalize_platform_name(platform)
+    if not key:
+        return None
+    for app in AppName.objects.all():
+        if normalize_platform_name(app.name) == key:
+            return app
+    return None
+
+
 class BettingCancelJob(models.Model):
     """Job d'annulation 1x/my Mobcash demandé par Connect, exécuté par l'app device."""
 
@@ -1149,6 +1202,13 @@ class BettingCancelJob(models.Model):
     callback_url = models.URLField(max_length=500, blank=True, default="")
     raw_request = models.JSONField(default=dict, blank=True)
     raw_result = models.JSONField(default=dict, blank=True)
+    app = models.ForeignKey(
+        AppName, on_delete=models.SET_NULL, null=True, blank=True, related_name="betting_cancel_jobs",
+        help_text="App reconnue depuis « platform » : seuls ses téléphones prennent le job.",
+    )
+    mobcash_tel = models.ForeignKey(
+        "MobcashTel", on_delete=models.SET_NULL, null=True, blank=True, related_name="jobs",
+    )
     claimed_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

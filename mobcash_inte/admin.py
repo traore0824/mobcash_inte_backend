@@ -933,7 +933,19 @@ class CancellationDebtEventAdmin(admin.ModelAdmin):
 # ---------------------------------------------------------------------------
 from django.utils.html import format_html  # noqa: E402
 
-from .models import BettingCancelJob  # noqa: E402
+from .models import BettingCancelJob, MobcashTel  # noqa: E402
+
+
+@admin.register(MobcashTel)
+class MobcashTelAdmin(admin.ModelAdmin):
+    """Créer un téléphone : choisir l'app, le Code Mobcash (6 caractères) est généré."""
+
+    list_display = ("code", "app", "label", "is_active", "last_seen_at", "app_version", "device_info", "created_at")
+    list_filter = ("app", "is_active")
+    search_fields = ("code", "label", "app__name")
+    list_editable = ("is_active",)
+    readonly_fields = ("code", "last_seen_at", "app_version", "device_info", "created_at")
+    fields = ("code", "app", "label", "is_active", "last_seen_at", "app_version", "device_info", "created_at")
 
 
 @admin.register(BettingCancelJob)
@@ -943,14 +955,16 @@ class BettingCancelJobAdmin(admin.ModelAdmin):
         "user_bet_id",
         "amount",
         "status",
+        "app",
+        "mobcash_tel",
         "par_admin",
         "short_result",
         "created_at",
         "claimed_at",
         "finished_at",
     )
-    list_filter = ("status", "created_at")
-    search_fields = ("reference", "user_bet_id", "connect_transaction_uid", "id")
+    list_filter = ("status", "app", "created_at")
+    search_fields = ("reference", "user_bet_id", "connect_transaction_uid", "id", "mobcash_tel__code")
     date_hierarchy = "created_at"
     readonly_fields = [f.name for f in BettingCancelJob._meta.fields] + ["trace_telephone"]
     exclude = ()

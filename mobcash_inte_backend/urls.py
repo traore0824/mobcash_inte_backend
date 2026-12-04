@@ -7,6 +7,7 @@ from mobcash_inte.betting_cancel_views import (
     ConnectBettingCancelView,
     DeviceCancelJobNextView,
     DeviceCancelJobResultView,
+    MobcashTelLinkView,
 )
 
 urlpatterns = [
@@ -17,6 +18,7 @@ urlpatterns = [
     path("api/v1/predictions/", include("predictions.urls")),
     # Connect → Mobcash Cancel (HMAC) + app device (Bearer)
     path("api/v1/connect/betting-cancel/", ConnectBettingCancelView.as_view()),
+    path("api/v1/device/mobcash-tel/link/", MobcashTelLinkView.as_view()),
     path("api/v1/device/cancel-jobs/next/", DeviceCancelJobNextView.as_view()),
     path(
         "api/v1/device/cancel-jobs/<uuid:uid>/result/",
