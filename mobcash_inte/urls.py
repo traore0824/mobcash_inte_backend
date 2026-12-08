@@ -1,6 +1,11 @@
 from django.urls import path, include
 from . import views
 from .my_solde import MySoldeView
+from .whatsapp_line_views import (
+    WhatsAppLineConnectView,
+    WhatsAppLineLogoutView,
+    WhatsAppLineStatusView,
+)
 from predictions.admin_views import PredictionAdminListView, PredictionAdminDetailView
 from .chatbot_webhook import ChatbotHumanMessagesView, ChatbotWebhookView
 from .support_lookup import (
@@ -123,6 +128,9 @@ urlpatterns = [
     path("ann/<str:pk>", views.DetailsAdvertisementViews.as_view()),
     path("statistics", views.StatisticsView.as_view()),
     path("my-solde", MySoldeView.as_view(), name="my-solde"),
+    path("whatsapp-line", WhatsAppLineStatusView.as_view()),
+    path("whatsapp-line/connect", WhatsAppLineConnectView.as_view()),
+    path("whatsapp-line/logout", WhatsAppLineLogoutView.as_view()),
     path("predictions", PredictionAdminListView.as_view(), name="admin-predictions"),
     path(
         "predictions/<int:pk>",
