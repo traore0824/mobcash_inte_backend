@@ -57,13 +57,27 @@ def send_evolution_text(phone: str, text: str) -> dict:
         return {"success": False, "error": "empty_message"}
 
     endpoint = f"{url}/message/sendText/{instance}"
-    try:
-        response = requests.post(
+
+    def _post(num):
+        return requests.post(
             endpoint,
             headers={"apikey": key, "Content-Type": "application/json"},
-            json={"number": number, "text": text[:4096]},
+            json={"number": num, "text": text[:4096]},
             timeout=REQUEST_TIMEOUT,
         )
+
+    try:
+        response = _post(number)
+        # Bénin : les numéros passés à 10 chiffres (229 01 XXXXXXXX) sont souvent
+        # encore enregistrés sur WhatsApp à l'ancien format 8 chiffres (229 XXXXXXXX).
+        if (
+            response.status_code == 400
+            and number.startswith("22901")
+            and len(number) == 13
+            and '"exists":false' in (response.text or "").replace(" ", "")
+        ):
+            number = "229" + number[5:]
+            response = _post(number)
     except Exception as e:
         logger.warning("Evolution send error to=%s: %s", number, e)
         return {"success": False, "error": str(e)}
