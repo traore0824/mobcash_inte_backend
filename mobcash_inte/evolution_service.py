@@ -43,8 +43,11 @@ def is_evolution_configured() -> bool:
     return _config() is not None
 
 
-def send_evolution_text(phone: str, text: str) -> dict:
-    """Envoie un texte WhatsApp. phone : avec indicatif pays (+ et espaces tolérés)."""
+def send_evolution_text(phone: str, text: str, typing_ms: int = 0) -> dict:
+    """Envoie un texte WhatsApp. phone : avec indicatif pays (+ et espaces tolérés).
+
+    typing_ms : Evolution affiche « en train d'écrire… » pendant ce délai avant d'envoyer.
+    """
     cfg = _config()
     if not cfg:
         return {"success": False, "error": "evolution_not_configured"}
@@ -58,11 +61,15 @@ def send_evolution_text(phone: str, text: str) -> dict:
 
     endpoint = f"{url}/message/sendText/{instance}"
 
+    payload = {"text": text[:4096]}
+    if typing_ms > 0:
+        payload["delay"] = int(typing_ms)
+
     def _post(num):
         return requests.post(
             endpoint,
             headers={"apikey": key, "Content-Type": "application/json"},
-            json={"number": num, "text": text[:4096]},
+            json={"number": num, **payload},
             timeout=REQUEST_TIMEOUT,
         )
 

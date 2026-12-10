@@ -29,6 +29,24 @@ OTP_PREFIX = "phone_otp:"
 TOKEN_PREFIX = "phone_verified:"
 COOLDOWN_PREFIX = "phone_otp_cd:"
 
+_WA_OTP_TEMPLATES = (
+    "Bonjour 👋 voici ton code {brand} : {otp}\nIl reste valable {minutes} min.",
+    "Salut ! Ton code pour {brand} est le {otp} (valable {minutes} minutes).",
+    "Bonjour, pour confirmer ton numéro sur {brand}, saisis ce code : {otp}",
+    "{brand} : ton code est {otp}. Tu as {minutes} minutes pour l'utiliser 🙂",
+    "Hello ! Entre le code {otp} dans l'app {brand} pour continuer.",
+)
+
+
+def _whatsapp_otp_text(brand: str, otp: str) -> str:
+    template = secrets.choice(_WA_OTP_TEMPLATES)
+    return template.format(brand=brand, otp=otp, minutes=OTP_TTL // 60)
+
+
+def _typing_delay_ms() -> int:
+    """Pause « en train d'écrire… » avant l'envoi, entre 1,2 et 3,5 s."""
+    return 1200 + secrets.randbelow(2300)
+
 PURPOSE_REGISTRATION = "registration"
 PURPOSE_SMS_PHONE = "sms_phone"
 PURPOSE_USER_PHONE = "user_phone"
@@ -108,11 +126,10 @@ def send_phone_otp(
     if is_evolution_configured():
         # Marque avec ligne WhatsApp (ex. FastXOF) : envoi uniquement par WhatsApp, pas de SMS.
         channel = "whatsapp"
-        wa_message = (
-            f"Votre code de vérification *{brand}* : *{otp}*\n\n"
-            f"Valable {OTP_TTL // 60} minutes. Ne le partagez avec personne."
-        )
-        result = send_evolution_text(full_phone, wa_message)
+        # Texte varié, ton conversationnel : un même gabarit « code de vérification »
+        # répété fait couper la ligne par l'anti-abus WhatsApp (device_removed).
+        wa_message = _whatsapp_otp_text(brand, otp)
+        result = send_evolution_text(full_phone, wa_message, typing_ms=_typing_delay_ms())
     else:
         # Marques sans ligne WhatsApp : SMS Connect Pro, comme avant.
         channel = "sms"
