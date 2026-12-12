@@ -90,12 +90,15 @@ def _connect_pro_api_base() -> str:
 def connect_pro_token():
     setting = Setting.objects.first()
     token = None
+    # Un token vide (ancienne connexion ratée) n'est jamais réutilisé :
+    # on retente la connexion à chaque appel tant qu'elle échoue.
     if (
-        setting.expired_connect_pro_token
+        setting.connect_pro_token
+        and setting.expired_connect_pro_token
         and setting.expired_connect_pro_token > timezone.now()
     ):
         connect_pro_logger.info(
-            f"Le token existe deja {setting.connect_pro_token} et expire le {setting.expired_connect_pro_token}"
+            f"Le token existe deja et expire le {setting.expired_connect_pro_token}"
         )
         token = setting.connect_pro_token
         return token
@@ -110,13 +113,24 @@ def connect_pro_token():
     }
     try:
         response = requests.post(url, json=data, headers=headers, timeout=30)
+        body = response.json()
+        access = body.get("access") if isinstance(body, dict) else None
+        if not access:
+            # Connexion refusée (ex. mot de passe incorrect) : ne rien mettre
+            # en cache, sinon on garde un token vide pendant 23 h.
+            connect_pro_logger.critical(
+                f"Connexion Connect Pro refusée (HTTP {response.status_code}) : {body}"
+            )
+            return None
 
         setting.expired_connect_pro_token = timezone.now() + relativedelta(hours=23)
-        setting.connect_pro_token = response.json().get("access")
-        setting.connect_pro_refresh = response.json().get("refresh")
-        connect_pro_logger.info(f"Un nouveau token generer {response.json()}")
+        setting.connect_pro_token = access
+        setting.connect_pro_refresh = body.get("refresh")
+        connect_pro_logger.info(
+            f"Un nouveau token generer, expire le {setting.expired_connect_pro_token}"
+        )
         setting.save()
-        return response.json().get("access")
+        return access
     except Exception as e:
         connect_pro_logger.critical(f"Une erreur de generation de token {e}")
         return None
